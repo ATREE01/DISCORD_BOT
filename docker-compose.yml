@@ -1,22 +1,31 @@
 name: discord_bot
-version: "3.8"
 services:
   app:
-    build:
-      dockerfile: Dockerfile
+    build: .
     container_name: DiscordBot
+    init: true # clean up the processes ffmpeg and deno leave behind
+    restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DB_HOST: postgreSQL
+      DB_PORT: 5432
     depends_on:
-      - postgreSQL
+      postgreSQL:
+        condition: service_healthy
   postgreSQL:
     image: postgres:15-alpine
+    restart: unless-stopped
     env_file:
       - .env
-    ports:
-      - "5432:5432"
+    # Only the bot needs the database, so no port is published on the host.
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   postgres_data:

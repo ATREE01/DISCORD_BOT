@@ -1,0 +1,27 @@
+[project]
+name = "discord-bot"
+version = "0.1.0"
+description = "Custom Discord bot: YouTube music playback, YouTube reminders and image downloads."
+readme = "readme.md"
+requires-python = ">=3.12"
+dependencies = [
+    "colorama>=0.4.6",
+    # discord.py 2.7.1 does not support davey 0.2 yet: the bot looks like it's playing, but nobody hears it
+    # https://github.com/Rapptz/discord.py/pull/10548
+    "davey>=0.1.7,<0.2",
+    "discord-py[voice]>=2.7.1",
+    "gallery-dl>=1.32.22",
+    "psycopg2-binary>=2.9.13",
+    "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
+    "sqlalchemy>=2.1.10",
+    "yt-dlp[default,deno]>=2026.12.12",
+]
+
+[tool.uv]
+package = false
+
+[tool.pyright]
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
