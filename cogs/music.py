@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import logging
 import time
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ logger = logging.getLogger(__name__)
 IDLE_TIMEOUT = 180  # seconds without music before the bot leaves the voice channel
 STREAM_URL_TTL = 3600  # seconds; the stream urls YouTube hands out expire after a few hours
 QUEUE_PAGE_SIZE = 10
+QUEUE_VIEW_TIMEOUT = 300  # seconds until the buttons of /queue disappear
 
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'}
 
@@ -24,6 +24,12 @@ FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2',
     'options': '-vn',
 }
+
+
+def format_duration(seconds: float) -> str:
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours}:{minutes:02}:{seconds:02}' if hours else f'{minutes}:{seconds:02}'
 
 
 @dataclass(eq=False)  # the same song can be queued twice, so compare by identity
@@ -64,23 +70,29 @@ class Track:
             url = cast(str, info['url'])
         return url
 
-    def now_playing_embed(self) -> discord.Embed:
+    @property
+    def duration_text(self) -> str:
         if self.is_live:
-            duration = 'Live'
-        elif self.duration is None:
-            duration = 'Unknown'
-        else:
-            duration = str(datetime.timedelta(seconds=int(self.duration)))
+            return 'Live'
+        return 'Unknown' if self.duration is None else format_duration(self.duration)
 
+    def link(self, max_length: int = 60) -> str:
+        """The title as a markdown link, shortened so that it fits in one line of a list."""
+        title = self.title if len(self.title) <= max_length else self.title[:max_length - 1].rstrip() + '…'
+        # brackets would break the link
+        title = discord.utils.escape_markdown(title.replace('[', '［').replace(']', '］'))
+        return f'[{title}]({self.url})'
+
+    def now_playing_embed(self) -> discord.Embed:
         channel = self.channel_name or 'Unknown'
         if self.channel_url:
             channel = f'[{channel}]({self.channel_url})'
 
         emb = discord.Embed(title='Now playing 🎵: ', color=discord.Color.blue())
         emb.set_thumbnail(url=self.thumbnail)
-        emb.add_field(name='Title:', value=f'[{self.title}]({self.url})', inline=False)
+        emb.add_field(name='Title:', value=self.link(100), inline=False)
         emb.add_field(name='Channel:', value=channel)
-        emb.add_field(name='Duration:', value=duration)
+        emb.add_field(name='Duration:', value=self.duration_text)
         return emb
 
 
@@ -139,9 +151,12 @@ class GuildPlayer:
         return cast(discord.VoiceClient | None, self.guild.voice_client)
 
     @property
-    def has_song(self) -> bool:
-        """Whether a song is playing or paused."""
-        return self.voice is not None and (self.voice.is_playing() or self.voice.is_paused())
+    def is_playing(self) -> bool:
+        return self.voice is not None and self.voice.is_playing()
+
+    @property
+    def is_paused(self) -> bool:
+        return self.voice is not None and self.voice.is_paused()
 
     async def connect(self, channel: discord.VoiceChannel | discord.StageChannel):
         async with self._voice_lock:
@@ -150,7 +165,7 @@ class GuildPlayer:
 
             if self.voice is None:
                 await channel.connect()
-            elif self.voice.channel != channel and not self.has_song:
+            elif self.voice.channel != channel and not (self.is_playing or self.is_paused):
                 await self.voice.move_to(channel)
 
     async def disconnect(self):
@@ -255,6 +270,75 @@ class GuildPlayer:
                     await message.delete()
                 except discord.HTTPException:
                     pass
+
+
+class QueueView(discord.ui.View):
+    """The queue with buttons to change the page. It always shows the current state of the player."""
+
+    def __init__(self, player: GuildPlayer, page: int = 0):
+        super().__init__(timeout=QUEUE_VIEW_TIMEOUT)
+        self.player = player
+        self.page = page
+        self.message: discord.InteractionMessage | None = None
+
+    def embed(self) -> discord.Embed:
+        """Build the current page and update the buttons."""
+        queue = self.player.queue
+        pages = max(1, (len(queue) - 2) // QUEUE_PAGE_SIZE + 1)  # the first song has its own section
+        self.page = max(0, min(self.page, pages - 1))
+        self.previous_page.disabled = self.page == 0
+        self.next_page.disabled = self.page == pages - 1
+
+        emb = discord.Embed(title='🎶 Music Queue', color=discord.Color.blurple())
+        if not queue:
+            emb.description = 'No music in the queue. Use `/play` to add some!'
+            return emb
+
+        current = queue[0]
+        if self.player.is_paused:
+            status = '⏸️ Paused'
+        elif self.player.is_playing:
+            status = '▶️ Now Playing'
+        else:
+            status = '⏹️ Up First'
+        if self.player.loop:
+            status += ' · 🔁 Looping'
+        lines = [f'**{status}**', current.link(), f'`{current.duration_text}` · {current.channel_name or "Unknown"}']
+
+        start = 1 + self.page * QUEUE_PAGE_SIZE
+        upcoming = queue[start:start + QUEUE_PAGE_SIZE]
+        if upcoming:
+            lines += ['', '**⏭️ Up Next**']
+            # the numbers are the ones used by /jump and /remove
+            lines += [f'`{number}.` {track.link()} `{track.duration_text}`' for number, track in enumerate(upcoming, start + 1)]
+        emb.description = '\n'.join(lines)
+        emb.set_thumbnail(url=current.thumbnail)
+
+        total = sum(track.duration or 0 for track in queue if not track.is_live)
+        songs = '1 song' if len(queue) == 1 else f'{len(queue)} songs'
+        emb.set_footer(text=f'Page {self.page + 1}/{pages} · {songs} · Total {format_duration(total)}')
+        return emb
+
+    async def on_timeout(self):
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(emoji='◀️')
+    async def previous_page(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page -= 1
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(emoji='▶️')
+    async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page += 1
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(emoji='🔄')
+    async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(embed=self.embed(), view=self)
 
 
 class Music(commands.Cog, description="Commands for playing music from youtube."):
@@ -382,7 +466,7 @@ class Music(commands.Cog, description="Commands for playing music from youtube."
     @app_commands.command(name='loop', description='Change the loop state of the music currently playing.')
     async def loop(self, interaction: discord.Interaction):
         player = self.get_player(interaction)
-        if player.has_song:
+        if player.is_playing or player.is_paused:
             player.loop = not player.loop
             await interaction.response.send_message('Looping the music.' if player.loop else 'Stop looping the music.')
         else:
@@ -396,21 +480,9 @@ class Music(commands.Cog, description="Commands for playing music from youtube."
             await interaction.response.send_message('No music in the queue.')
             return
 
-        pages = (len(player.queue) - 1) // QUEUE_PAGE_SIZE + 1
-        page = max(1, min(page, pages))
-        start = (page - 1) * QUEUE_PAGE_SIZE
-        lines = []
-        for number, track in enumerate(player.queue[start:start + QUEUE_PAGE_SIZE], start + 1):
-            looping = '🔁 ' if player.loop and number == 1 else ''
-            lines.append(f'{looping}[{number}. {track.title}]({track.url})')
-
-        emb = discord.Embed(
-            title=f'Music queue Total : {len(player.queue)}',
-            description='\n'.join(lines),
-            color=discord.Color.blue(),
-        )
-        emb.set_footer(text=f'Pages: {page}/{pages}')
-        await interaction.response.send_message(embed=emb)
+        view = QueueView(player, page - 1)
+        await interaction.response.send_message(embed=view.embed(), view=view)
+        view.message = await interaction.original_response()
 
     @app_commands.guild_only()
     @app_commands.command(name='clear', description='Remove the queue except first one.')
