@@ -6,6 +6,9 @@ readme = "readme.md"
 requires-python = ">=3.12"
 dependencies = [
     "colorama>=0.4.6",
+    # discord.py 2.7.1 does not support davey 0.2 yet: the bot looks like it's playing, but nobody hears it
+    # https://github.com/Rapptz/discord.py/pull/10548
+    "davey>=0.1.7,<0.2",
     "discord-py[voice]>=2.7.1",
     "gallery-dl>=1.32.22",
     "psycopg2-binary>=2.9.13",
