@@ -2,18 +2,20 @@ FROM python:3.12-slim-bookworm
 
 WORKDIR /app
 
-# Install ffmpeg more efficiently
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg wget && \
-    wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && \
-    apt-get install -y --no-install-recommends ./google-chrome-stable_current_amd64.deb && \
-    rm google-chrome-stable_current_amd64.deb && \
-    apt-get clean && \
+    apt-get install -y --no-install-recommends ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /bin/uv
 
-RUN pip install --no-cache-dir -r requirements.txt
+# Use the python of the image, and put the installed commands (e.g. deno for yt-dlp) in PATH
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:$PATH"
+
+COPY pyproject.toml uv.lock .python-version ./
+
+RUN uv sync --locked --no-dev --no-cache
 
 COPY . .
 
