@@ -1,28 +1,29 @@
-from sqlalchemy import Column, String, ForeignKey
-from sqlalchemy.orm import declarative_base
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-Base = declarative_base()
+class Base(DeclarativeBase):
+    pass
 
 class GuildTextChannel(Base):
     __tablename__ = 'guild_text_channel'
-    guild_id = Column(String, primary_key=True)
-    text_channel_id = Column(String, nullable=False)
+    guild_id: Mapped[str] = mapped_column(primary_key=True)
+    text_channel_id: Mapped[str]
 
 class YoutubeChannel(Base):
     __tablename__ = 'youtube_channels'
-    channel_name = Column(String, primary_key=True)
+    channel_name: Mapped[str] = mapped_column(primary_key=True)
 
 class Reminder(Base):
     __tablename__ = 'reminders'
-    guild_id = Column(String, ForeignKey('guild_text_channel.guild_id'), primary_key=True)
-    channel_name = Column(String, ForeignKey('youtube_channels.channel_name'), primary_key=True)
+    guild_id: Mapped[str] = mapped_column(ForeignKey('guild_text_channel.guild_id'), primary_key=True)
+    channel_name: Mapped[str] = mapped_column(ForeignKey('youtube_channels.channel_name'), primary_key=True)
 
 class LastStream(Base):
     __tablename__ = 'last_stream'
-    channel_name = Column(String, ForeignKey('youtube_channels.channel_name'), primary_key=True)
-    stream_link = Column(String)
+    channel_name: Mapped[str] = mapped_column(ForeignKey('youtube_channels.channel_name'), primary_key=True)
+    stream_link: Mapped[str | None]
 
 class LastVideo(Base):
     __tablename__ = 'last_video'
-    channel_name = Column(String, ForeignKey('youtube_channels.channel_name'), primary_key=True)
-    video_link = Column(String)
+    channel_name: Mapped[str] = mapped_column(ForeignKey('youtube_channels.channel_name'), primary_key=True)
+    video_link: Mapped[str | None]
